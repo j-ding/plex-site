@@ -9,6 +9,21 @@
   <link rel="stylesheet" href="css/styles.css">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js" defer></script>
   <script type="module" src="js/app.js"></script>
+  <!-- Fetch every module at once instead of one import level at a time (each level is a round trip). -->
+  <link rel="modulepreload" href="js/state.js">
+  <link rel="modulepreload" href="js/util.js">
+  <link rel="modulepreload" href="js/config.js">
+  <link rel="modulepreload" href="js/views.js">
+  <link rel="modulepreload" href="js/jellyfin.js">
+  <link rel="modulepreload" href="js/plex.js">
+  <link rel="modulepreload" href="js/player.js">
+  <link rel="modulepreload" href="js/audiobooks.js">
+  <link rel="modulepreload" href="js/mp4-chapters.js">
+  <link rel="modulepreload" href="js/party.js">
+  <link rel="modulepreload" href="js/trailers.js">
+  <link rel="modulepreload" href="js/categories.js">
+  <link rel="modulepreload" href="js/holyarrs.js">
+  <link rel="modulepreload" href="js/online-extras.js">
 </head>
 <body>
   <header id="topbar" hidden></header>
