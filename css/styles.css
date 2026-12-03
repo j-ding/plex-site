@@ -774,6 +774,7 @@ a.server { color: inherit; }
   border-radius: 10px;
 }
 .player-error p { margin: 0 0 16px; }
+.player-error-actions { display: flex; gap: 10px; justify-content: center; }
 .upnext {
   position: absolute;
   right: 24px;

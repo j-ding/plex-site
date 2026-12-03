@@ -2,6 +2,7 @@ import { state } from './state.js';
 import { $, esc, store, trackLabel } from './util.js';
 import { xo } from './views.js';
 import { attachParty, detachParty, partyRole } from './party.js';
+import { log, saveLog } from './log.js';
 
 const QUALITIES = [
   { id: 'original', label: 'Original quality' },
@@ -137,12 +138,14 @@ async function load(c, at = 0) {
   const server = state.server;
   const quality = QUALITIES.find(q => q.id === c.quality) || QUALITIES[0];
   setStatus(c, 'loading');
+  log('load', { id: c.item?.ratingKey, title: c.item?.title, at: Math.round(at), quality: quality.id, h264Only: !!c.h264Only, forceHls: !!c.forceHls });
 
   // Safety net: if nothing has played after a while (e.g. the server is busy
   // converting another video), retry once, then explain instead of spinning forever.
   clearTimeout(c.watchdog);
   c.watchdog = setTimeout(() => {
     if (ctx !== c || loadId !== c.loadId || c.started) return;
+    log('nothing playing after 25s', { retried: !!c.retried, mode: c.mode, readyState: v.readyState, networkState: v.networkState });
     if (!c.retried) {
       c.retried = true;
       load(c, at);
@@ -161,6 +164,7 @@ async function load(c, at = 0) {
   try {
     plan = await server.playback(c.item, { quality, subSize: c.subSize, forceTranscode: c.forceHls, h264Only: c.h264Only, startAt: at });
   } catch (err) {
+    log('playback request failed', err);
     if (loadId === c.loadId) setStatus(c, 'error', err.message || "Couldn't start playback.");
     return;
   }
@@ -191,15 +195,25 @@ async function load(c, at = 0) {
         if (authorized !== url) xhr.open('GET', authorized, true);
       },
     }));
-    hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(() => {}));
+    hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => {
+      log('stream ready', { levels: d.levels?.map(l => ({ codecs: [l.videoCodec, l.audioCodec].filter(Boolean).join(','), size: l.width ? `${l.width}x${l.height}` : undefined, bitrate: l.bitrate })) });
+      v.play().catch(() => {});
+    });
+    let quiet = 0;
     hls.on(Hls.Events.ERROR, (_, d) => {
+      if (d.fatal || quiet++ < 15) {
+        log(d.fatal ? 'stream error (fatal)' : 'stream warning', {
+          type: d.type, details: d.details, status: d.response?.code, statusText: d.response?.text, url: d.frag?.url || d.url, reason: d.reason || d.error?.message,
+        });
+      }
       if (!d.fatal) return;
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
         recovered = true;
         hls.recoverMediaError();
-      } else if (!c.h264Only && d.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        // The browser said it could play the original format but couldn't after all:
-        // ask the server for plain H.264 instead.
+      } else if (!c.h264Only && plan.rich) {
+        // The original format was passed through but the server couldn't stream it
+        // or the browser couldn't play it after all: ask for plain H.264 instead.
+        log('retrying as H.264');
         c.h264Only = true;
         reload(c);
       } else {
@@ -427,8 +441,11 @@ function setStatus(c, kind, message) {
   c.video.controls = kind !== 'loading';
   if (kind === 'loading') el.innerHTML = `<div class="spinner"></div>`;
   else if (kind === 'error') {
-    el.innerHTML = `<div class="player-error"><p>${esc(message)}</p><button class="btn primary small" data-close>Go back</button></div>`;
+    log('error shown', { message, id: c.item?.ratingKey, title: c.item?.title });
+    el.innerHTML = `<div class="player-error"><p>${esc(message)}</p><div class="player-error-actions">`
+      + `<button class="btn primary small" data-close>Go back</button><button class="btn small" data-save-log>Save log</button></div></div>`;
     $('[data-close]', el).onclick = () => leave(c);
+    $('[data-save-log]', el).onclick = () => saveLog();
   } else el.innerHTML = '';
 }
 
@@ -519,6 +536,7 @@ function bindUi(c) {
   });
 
   video.addEventListener('playing', () => {
+    if (!c.started) log('playing', { mode: c.mode, method: c.plan?.method, at: Math.round(video.currentTime) });
     c.started = true;
     c.retried = false;
     setStatus(c, null);
@@ -552,6 +570,7 @@ function bindUi(c) {
     }
   });
   video.addEventListener('error', () => {
+    log('video error', { mode: c.mode, code: video.error?.code, message: video.error?.message });
     if (c.mode === 'direct') {
       // Our codec guess was wrong; let the server transcode instead.
       c.forceHls = true;

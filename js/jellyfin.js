@@ -3,6 +3,7 @@ import { store, isCommentary } from './util.js';
 import { clientId, browser } from './plex.js';
 import { buildCategories, featuredOrder, rowItems } from './categories.js';
 import { youTubeKey } from './trailers.js';
+import { log } from './log.js';
 
 // Jellyfin talks in 100-nanosecond "ticks"; DingFlix uses milliseconds like Plex.
 const TICKS_PER_MS = 10000;
@@ -795,6 +796,7 @@ export class JellyfinServer {
   // tone-maps it properly).
   deviceProfile(maxBitrate, { h264Only = false } = {}) {
     const codecs = ['h264', ...(h264Only ? [] : richCodecs())];
+    this.lastCodecs = codecs;
     // Dolby Vision without an HDR10/SDR base picture shows green and purple in a
     // browser, so those files are always converted.
     const ranges = 'SDR|HDR10|HDR10Plus|HLG|DOVIWithHDR10|DOVIWithHDR10Plus|DOVIWithHLG|DOVIWithSDR';
@@ -863,10 +865,20 @@ export class JellyfinServer {
         AllowAudioStreamCopy: true,
       },
     });
-    if (info.ErrorCode) throw new Error(`The server can't play this file (${info.ErrorCode}).`);
     const source = info.MediaSources?.[0];
+    const video = source?.MediaStreams?.find(s => s.Type === 'Video');
+    const tc = source?.TranscodingUrl ? new URL(source.TranscodingUrl, this.uri).searchParams : null;
+    log('server plan', {
+      error: info.ErrorCode, file: source?.Container, size: source?.Size, bitrate: source?.Bitrate,
+      video: video && `${video.Codec} ${video.Profile || ''} ${video.Width}x${video.Height} ${video.VideoRangeType || video.VideoRange || ''} ${video.BitDepth || ''}bit`,
+      audio: (source?.MediaStreams || []).filter(s => s.Type === 'Audio').map(s => `${s.Index}:${s.Codec} ${s.Channels}ch`).join(' '),
+      offered: this.lastCodecs, directPlay: source?.SupportsDirectPlay, allowDirect,
+      reasons: source?.TranscodeReasons,
+      transcode: tc && { container: tc.get('SegmentContainer') || tc.get('Container'), video: tc.get('VideoCodec'), audio: tc.get('AudioCodec'), copyVideo: tc.get('AllowVideoStreamCopy'), bitrate: tc.get('VideoBitrate') },
+    });
+    if (info.ErrorCode) throw new Error(`The server can't play this file (${info.ErrorCode}).`);
     if (!source) throw new Error("The server didn't return anything to play.");
-    const base = { playSessionId: info.PlaySessionId, mediaSourceId: source.Id, audio: audio?.id, sub: sub?.id };
+    const base = { playSessionId: info.PlaySessionId, mediaSourceId: source.Id, audio: audio?.id, sub: sub?.id, rich: !h264Only && this.lastCodecs.length > 1 };
     if (textSub) base.textTrack = this.textSubtitle(item, source.Id, sub);
     if (allowDirect && source.SupportsDirectPlay) {
       return {

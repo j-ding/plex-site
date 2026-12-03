@@ -84,6 +84,7 @@ export async function renderHeader() {
           ${jellyfin && !state.server.guest ? `<button data-action="approve-device">Sign in another device</button>` : ''}
           <button data-action="toggle-autoplay">${autoplayMenuLabel()}</button>
           ${canPreview() ? `<button data-action="toggle-trailers">${trailerMenuLabel()}</button>` : ''}
+          <button data-action="save-log">Save log (for fixing problems)</button>
           <button data-action="signout">Sign out</button>
         </div>
       </div>

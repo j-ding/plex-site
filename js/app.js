@@ -3,6 +3,7 @@ import { auth, connect } from './plex.js';
 import * as views from './views.js';
 import { openPlayer, closePlayer, autoplayOn, setAutoplay } from './player.js';
 import { $, $$, sleep, store, debounce } from './util.js';
+import { log, saveLog } from './log.js';
 import { setTrailersOn, trailersOn, toggleTrailerSound } from './trailers.js';
 import { startLive, join } from './party.js';
 import { openListen, collapseListen, pauseBook, closeBook, audiobooksView, bookView } from './audiobooks.js';
@@ -26,6 +27,7 @@ const jellyfinHost = location.hostname.endsWith('github.io') || location.protoco
 
 async function route() {
   const { raw, path, params } = parseHash();
+  log('page', { path: raw.replace(/^\/s\/.*/, '/s/…').replace(/([?&](?:k|t|token|code)=)[^&]+/gi, '$1…') });
 
   if (!state.server && !state.userToken && (path === '/' || path === '/connect')) {
     const host = await jellyfinHost;
@@ -316,6 +318,9 @@ document.addEventListener('click', async e => {
   const action = t.closest('[data-action]');
   if (!action) return;
   switch (action.dataset.action) {
+    case 'save-log':
+      saveLog();
+      return;
     case 'signout':
       closePlayer();
       closeBook();
