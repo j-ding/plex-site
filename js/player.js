@@ -159,7 +159,7 @@ async function load(c, at = 0) {
   // The server decides: play the file as-is, or stream a converted (HLS) version.
   let plan;
   try {
-    plan = await server.playback(c.item, { quality, subSize: c.subSize, forceTranscode: c.forceHls, startAt: at });
+    plan = await server.playback(c.item, { quality, subSize: c.subSize, forceTranscode: c.forceHls, h264Only: c.h264Only, startAt: at });
   } catch (err) {
     if (loadId === c.loadId) setStatus(c, 'error', err.message || "Couldn't start playback.");
     return;
@@ -197,6 +197,11 @@ async function load(c, at = 0) {
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
         recovered = true;
         hls.recoverMediaError();
+      } else if (!c.h264Only && d.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        // The browser said it could play the original format but couldn't after all:
+        // ask the server for plain H.264 instead.
+        c.h264Only = true;
+        reload(c);
       } else {
         setStatus(c, 'error', `Playback failed (${d.details}). The server may not be able to stream this file — try a lower quality.`);
       }

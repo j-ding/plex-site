@@ -130,6 +130,17 @@ export const jellyfinAuth = {
 const TEXT_SUBS = new Set(['srt', 'subrip', 'ass', 'ssa', 'vtt', 'webvtt', 'mov_text', 'text', 'sub']);
 const IMAGE_SUBS = ['pgs', 'pgssub', 'dvdsub', 'dvbsub', 'vobsub'];
 
+// Newer video formats this browser decodes itself (10-bit, so HDR files qualify).
+function richCodecs() {
+  const ok = type => {
+    try { return !!window.MediaSource?.isTypeSupported(type); } catch { return false; }
+  };
+  return [
+    ok('video/mp4; codecs="hvc1.2.4.L153.B0"') && 'hevc',
+    ok('video/mp4; codecs="av01.0.08M.10"') && 'av1',
+  ].filter(Boolean);
+}
+
 export class JellyfinServer {
   kind = 'jellyfin';
   supports = { subtitleSize: true };
@@ -778,13 +789,22 @@ export class JellyfinServer {
 
   /* --- playback --- */
 
-  deviceProfile(maxBitrate) {
+  // What this browser can play. HEVC and AV1 are passed through untouched when the
+  // browser can decode them, so HDR films keep their own colours instead of being
+  // converted to plain H.264 (which looks grey and washed out unless the server
+  // tone-maps it properly).
+  deviceProfile(maxBitrate, { h264Only = false } = {}) {
+    const codecs = ['h264', ...(h264Only ? [] : richCodecs())];
+    // Dolby Vision without an HDR10/SDR base picture shows green and purple in a
+    // browser, so those files are always converted.
+    const ranges = 'SDR|HDR10|HDR10Plus|HLG|DOVIWithHDR10|DOVIWithHDR10Plus|DOVIWithHLG|DOVIWithSDR';
     return {
       MaxStreamingBitrate: maxBitrate,
       MaxStaticBitrate: maxBitrate,
-      DirectPlayProfiles: [{ Container: 'mp4,m4v,mov', Type: 'Video', VideoCodec: 'h264', AudioCodec: 'aac,mp3' }],
+      DirectPlayProfiles: [{ Container: 'mp4,m4v,mov', Type: 'Video', VideoCodec: codecs.join(','), AudioCodec: 'aac,mp3' }],
+      // fMP4 segments carry HEVC/AV1 (and H.264); plain TS is the old fallback.
       TranscodingProfiles: [{
-        Container: 'ts', Type: 'Video', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls',
+        Container: codecs.length > 1 ? 'mp4' : 'ts', Type: 'Video', VideoCodec: codecs.join(','), AudioCodec: 'aac', Protocol: 'hls',
         Context: 'Streaming', MaxAudioChannels: '2', MinSegments: 1, BreakOnNonKeyFrames: true,
       }],
       // Text subtitles come as a separate WebVTT file the browser draws (resizable);
@@ -793,7 +813,10 @@ export class JellyfinServer {
         ...[...TEXT_SUBS].map(Format => ({ Format, Method: 'External' })),
         ...IMAGE_SUBS.map(Format => ({ Format, Method: 'Encode' })),
       ],
-      CodecProfiles: [],
+      CodecProfiles: codecs.filter(c => c !== 'h264').map(Codec => ({
+        Type: 'Video', Codec,
+        Conditions: [{ Condition: 'EqualsAny', Property: 'VideoRangeType', Value: ranges, IsRequired: false }],
+      })),
       ContainerProfiles: [],
     };
   }
@@ -809,7 +832,7 @@ export class JellyfinServer {
     };
   }
 
-  async playback(item, { quality, forceTranscode, startAt = 0 }) {
+  async playback(item, { quality, forceTranscode, h264Only = false, startAt = 0 }) {
     const part = item.Media?.[0]?.Part?.[0];
     if (!part) throw new Error('This title has no playable file.');
     const audio = part.Stream.find(s => s.streamType === 2 && s.selected);
@@ -832,7 +855,7 @@ export class JellyfinServer {
         autoOpenLiveStream: true,
       },
       json: {
-        DeviceProfile: this.deviceProfile(maxBitrate),
+        DeviceProfile: this.deviceProfile(maxBitrate, { h264Only }),
         EnableDirectPlay: allowDirect,
         EnableDirectStream: false,
         EnableTranscoding: true,
