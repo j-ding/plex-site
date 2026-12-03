@@ -872,6 +872,7 @@ export class JellyfinServer {
       error: info.ErrorCode, file: source?.Container, size: source?.Size, bitrate: source?.Bitrate,
       video: video && `${video.Codec} ${video.Profile || ''} ${video.Width}x${video.Height} ${video.VideoRangeType || video.VideoRange || ''} ${video.BitDepth || ''}bit`,
       audio: (source?.MediaStreams || []).filter(s => s.Type === 'Audio').map(s => `${s.Index}:${s.Codec} ${s.Channels}ch`).join(' '),
+      subtitle: sub ? (s => s ? `${s.Index}:${s.Codec} ${s.Language || ''} ${s.Title || ''}${s.IsExternal ? ' external' : ''}${s.IsDefault ? ' default' : ''}${s.IsForced ? ' forced' : ''} ${s.Path ? s.Path.split('/').pop() : ''}` : sub.id)(source?.MediaStreams?.find(x => x.Index === sub.id)) : 'off',
       offered: this.lastCodecs, directPlay: source?.SupportsDirectPlay, allowDirect,
       reasons: source?.TranscodeReasons,
       transcode: tc && { container: tc.get('SegmentContainer') || tc.get('Container'), video: tc.get('VideoCodec'), audio: tc.get('AudioCodec'), copyVideo: tc.get('AllowVideoStreamCopy'), bitrate: tc.get('VideoBitrate') },

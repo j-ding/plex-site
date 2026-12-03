@@ -199,6 +199,13 @@ async function load(c, at = 0) {
       log('stream ready', { levels: d.levels?.map(l => ({ codecs: [l.videoCodec, l.audioCodec].filter(Boolean).join(','), size: l.width ? `${l.width}x${l.height}` : undefined, bitrate: l.bitrate })) });
       v.play().catch(() => {});
     });
+    // Where each of the first pieces of video says it is, against where the playlist puts it.
+    // A difference means the picture and the subtitles run on different clocks.
+    let fragsLogged = 0;
+    hls.on(Hls.Events.FRAG_BUFFERED, (_, { frag }) => {
+      if (frag.type !== 'main' || fragsLogged++ >= 2) return;
+      log('video piece', { sn: frag.sn, playlistStart: +frag.start.toFixed(3), mediaStart: frag.startPTS != null ? +frag.startPTS.toFixed(3) : null, startDTS: frag.startDTS != null ? +frag.startDTS.toFixed(3) : null, videoAt: +v.currentTime.toFixed(2), buffered: v.buffered.length ? [+v.buffered.start(0).toFixed(2), +v.buffered.end(v.buffered.length - 1).toFixed(2)] : null });
+    });
     let quiet = 0;
     hls.on(Hls.Events.ERROR, (_, d) => {
       if (d.fatal || quiet++ < 15) {
@@ -240,7 +247,16 @@ function attachTextTrack(c) {
   Object.assign(track, { kind: 'subtitles', label: sub.label || 'Subtitles', srclang: sub.language || '', src: sub.url, default: true });
   c.video.append(track);
   track.track.mode = 'showing';
-  track.addEventListener('load', () => (track.track.mode = 'showing'));
+  track.addEventListener('load', () => {
+    track.track.mode = 'showing';
+    const cues = [...(track.track.cues || [])];
+    const near = cues.find(q => q.endTime >= c.video.currentTime);
+    log('subtitles loaded', {
+      label: sub.label, cues: cues.length, first: cues[0] && +cues[0].startTime.toFixed(2), last: cues.length ? +cues[cues.length - 1].endTime.toFixed(2) : null,
+      videoAt: +c.video.currentTime.toFixed(2), videoLength: +(c.video.duration || 0).toFixed(2), nextCue: near && { at: +near.startTime.toFixed(2), text: near.text.slice(0, 60) },
+    });
+  });
+  track.addEventListener('error', () => log('subtitles failed to load', { label: sub.label }));
 }
 
 function applySubSize(c) {
