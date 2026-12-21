@@ -398,3 +398,19 @@ if (state.userToken && !state.profile && state.server?.kind !== 'jellyfin' && !/
   history.replaceState(history.state, '', '#/profiles');
 }
 route();
+
+// Whether this account owns the server is saved at sign-in. Check it again, so an
+// account made an administrator later (or no longer one) gets the right buttons.
+refreshOwner();
+async function refreshOwner() {
+  const s = state.server;
+  if (s?.kind !== 'jellyfin' || s.guest) return;
+  const me = await s.api('/Users/Me').catch(() => null);
+  if (!me?.Policy || state.server !== s) return;
+  const admin = !!me.Policy.IsAdministrator;
+  if (admin === !!s.admin) return;
+  log('owner status changed', { admin });
+  setServer({ ...store.get('server'), admin, owned: admin });
+  views.hideHeader();
+  route();
+}
