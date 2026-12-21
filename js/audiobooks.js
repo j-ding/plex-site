@@ -7,7 +7,12 @@ import { xo, loading, toast } from './views.js';
 import { mp4Chapters } from './mp4-chapters.js';
 
 const SKIP = 30;
-const SPEEDS = [0.8, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5];
+// Any speed from 0.5× to 5× in steps of 0.1, plus a few one-tap favourites.
+const SPEED_MIN = 0.5;
+const SPEED_MAX = 5;
+const SPEED_PRESETS = [1, 1.5, 2, 3];
+const cleanSpeed = v => Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(Number(v) * 10) / 10));
+const speedLabel = v => `${v.toFixed(1)}×`;
 const SLEEPS = [[15, '15 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], ['chapter', 'End of chapter']];
 
 const icon = (d, extra = '') => `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="${d}"/>${extra}</svg>`;
@@ -330,7 +335,10 @@ const P = {
   full: false, sleep: null, chapter: -1, lastSave: 0, lastReport: 0, dragging: false, done: false,
 };
 
-const speed = () => (SPEEDS.includes(store.get('bookSpeed')) ? store.get('bookSpeed') : 1);
+const speed = () => {
+  const v = Number(store.get('bookSpeed'));
+  return Number.isFinite(v) && v > 0 ? cleanSpeed(v) : 1;
+};
 const nowMs = () => (P.audio ? P.audio.currentTime * 1000 : 0);
 const partLength = () => (P.audio?.duration && isFinite(P.audio.duration) ? P.audio.duration * 1000 : P.book.parts[P.part].duration);
 const livePlace = () => ({ part: P.part, at: nowMs(), when: Date.now(), done: P.done });
@@ -606,7 +614,7 @@ function rootEl() {
     if (c) seekTo(c.part, c.start + c.length * (e.target.value / 1000));
   });
   document.addEventListener('keydown', e => {
-    if (!P.full || !P.book || e.target.closest('input:not([type=range]), textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!P.full || !P.book || e.target.closest('input:not([type=range]), textarea, select, .ab-rate') || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === ' ' && e.target.closest('button, a')) return; // the button itself handles it
     if (e.key === ' ' || e.key === 'k') toggle();
     else if (e.key === 'ArrowLeft' || e.key === 'j') skip(-SKIP);
@@ -645,7 +653,7 @@ function onClick(e) {
     return;
   }
   const act = t.dataset.ab;
-  if (act !== 'speed' && act !== 'sleep') $$('.ab-pop', P.root).forEach(p => p.remove());
+  if (!['speed', 'sleep', 'set-speed', 'speed-step'].includes(act)) $$('.ab-pop', P.root).forEach(p => p.remove());
   switch (act) {
     case 'toggle': return toggle();
     case 'back': return skip(-SKIP);
@@ -667,27 +675,58 @@ function onClick(e) {
     case 'speed':
     case 'sleep':
       return openPop(t, act);
-    case 'set-speed': {
-      const v = Number(t.dataset.v);
-      store.set('bookSpeed', v);
-      P.audio.defaultPlaybackRate = P.audio.playbackRate = v;
-      $$('.ab-pop', P.root).forEach(p => p.remove());
-      report(P.audio.paused ? 'paused' : 'playing');
-      return update();
-    }
+    case 'set-speed':
+      return setSpeed(t.dataset.v);
+    case 'speed-step':
+      return setSpeed((P.audio?.playbackRate || 1) + Number(t.dataset.d));
     case 'set-sleep':
       $$('.ab-pop', P.root).forEach(p => p.remove());
       return setSleep(t.dataset.v === 'chapter' ? 'chapter' : Number(t.dataset.v));
   }
 }
 
+// The pop-up stays open while you adjust, so you can hear each step.
+function setSpeed(value) {
+  if (!P.audio) return;
+  const v = cleanSpeed(value);
+  store.set('bookSpeed', v);
+  P.audio.defaultPlaybackRate = P.audio.playbackRate = v;
+  const pop = $('.ab-pop[data-kind=speed]', P.root);
+  if (pop) {
+    $('.ab-rate-now', pop).textContent = speedLabel(v);
+    const range = $('.ab-rate', pop);
+    if (Number(range.value) !== v) range.value = v;
+    range.style.setProperty('--fill', `${((v - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)) * 100}%`);
+    $$('[data-ab=set-speed]', pop).forEach(b => b.classList.toggle('on', Number(b.dataset.v) === v));
+    $('[data-d="-0.1"]', pop).disabled = v <= SPEED_MIN;
+    $('[data-d="0.1"]', pop).disabled = v >= SPEED_MAX;
+  }
+  report(P.audio.paused ? 'paused' : 'playing');
+  update();
+}
+
 function openPop(button, kind) {
   const open = $(`.ab-pop[data-kind=${kind}]`, P.root);
   $$('.ab-pop', P.root).forEach(p => p.remove());
   if (open) return;
-  const items = kind === 'speed'
-    ? SPEEDS.map(v => `<button data-ab="set-speed" data-v="${v}" class="${v === P.audio.playbackRate ? 'on' : ''}">${v}×</button>`)
-    : [...SLEEPS.map(([v, label]) => `<button data-ab="set-sleep" data-v="${v}" class="${(v === 'chapter' ? P.sleep?.mode === 'chapter' : P.sleep?.minutes === v) ? 'on' : ''}">${label}</button>`),
+  if (kind === 'speed') {
+    button.parentElement.insertAdjacentHTML('beforeend', `
+      <div class="ab-pop ab-speed-pop" data-kind="speed" role="dialog" aria-label="Playback speed">
+        <p>Playback speed</p>
+        <div class="ab-rate-row">
+          <button data-ab="speed-step" data-d="-0.1" aria-label="Slower">−</button>
+          <strong class="ab-rate-now"></strong>
+          <button data-ab="speed-step" data-d="0.1" aria-label="Faster">+</button>
+        </div>
+        <input class="ab-rate" type="range" min="${SPEED_MIN}" max="${SPEED_MAX}" step="0.1" aria-label="Speed">
+        <div class="ab-rate-scale"><span>${SPEED_MIN}×</span><span>${SPEED_MAX}×</span></div>
+        <div class="ab-rate-presets">${SPEED_PRESETS.map(v => `<button data-ab="set-speed" data-v="${v}">${speedLabel(v)}</button>`).join('')}</div>
+      </div>`);
+    const range = $('.ab-rate', button.parentElement);
+    range.addEventListener('input', () => setSpeed(range.value));
+    return setSpeed(P.audio?.playbackRate || speed());
+  }
+  const items = [...SLEEPS.map(([v, label]) => `<button data-ab="set-sleep" data-v="${v}" class="${(v === 'chapter' ? P.sleep?.mode === 'chapter' : P.sleep?.minutes === v) ? 'on' : ''}">${label}</button>`),
       P.sleep ? `<button data-ab="set-sleep" data-v="0">Turn off</button>` : ''];
   button.parentElement.insertAdjacentHTML('beforeend', `
     <div class="ab-pop" data-kind="${kind}" role="menu">
@@ -789,10 +828,10 @@ function update() {
   }
   const rate = a?.playbackRate || 1;
   $('.ab-left', r).textContent = `−${clock((len - into) / rate)}`;
-  $('.ab-speed', r).textContent = `${rate}×`;
+  $('.ab-speed', r).textContent = speedLabel(rate);
   $('.ab-sleep', r).textContent = !P.sleep ? 'Sleep' : P.sleep.mode === 'chapter' ? 'End of chapter' : clock(P.sleep.until - Date.now());
   $('.ab-book-left', r).textContent = P.done ? 'You finished this book.'
-    : `Chapter ${idx + 1} of ${P.chapters.length} · ${hoursLeft((all - elapsed) / rate)} left${rate !== 1 ? ` at ${rate}×` : ''}`;
+    : `Chapter ${idx + 1} of ${P.chapters.length} · ${hoursLeft((all - elapsed) / rate)} left${rate !== 1 ? ` at ${speedLabel(rate)}` : ''}`;
   $$('.ab-ch', r).forEach((b, i) => {
     b.classList.toggle('now', i === idx);
     b.classList.toggle('heard', i < idx);
