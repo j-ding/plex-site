@@ -405,6 +405,7 @@ refreshOwner();
 async function refreshOwner() {
   const s = state.server;
   if (s?.kind !== 'jellyfin' || s.guest) return;
+  s.syncLinkAddress?.().catch(() => {});
   const me = await s.api('/Users/Me').catch(() => null);
   if (!me?.Policy || state.server !== s) return;
   const admin = !!me.Policy.IsAdministrator;

@@ -176,9 +176,22 @@ export class JellyfinServer {
 
   linkAddress() { return store.get(`jfLinkAddress.${this.id}`) || this.uri; }
 
-  setLinkAddress(uri) {
-    if (uri) store.set(`jfLinkAddress.${this.id}`, uri.replace(/\/+$/, ''));
+  // Saved on this device, and (for the owner) on the server too, so every device the
+  // owner uses makes links with the public address.
+  setLinkAddress(uri, { keepLocal = false } = {}) {
+    const clean = uri ? uri.replace(/\/+$/, '') : '';
+    if (clean) store.set(`jfLinkAddress.${this.id}`, clean);
     else store.del(`jfLinkAddress.${this.id}`);
+    if (!keepLocal && this.admin && !this.guest && (!clean || !JellyfinServer.isPrivate(clean))) {
+      this.setSharedSetting('linkaddr', clean).catch(() => {});
+    }
+  }
+
+  // A device that has no address saved yet takes the one saved on the server.
+  async syncLinkAddress() {
+    if (store.get(`jfLinkAddress.${this.id}`)) return;
+    const saved = await this.sharedSetting('linkaddr').catch(() => null);
+    if (saved && /^https?:\/\//.test(saved)) this.setLinkAddress(saved, { keepLocal: true });
   }
 
   url(path, params = {}) {

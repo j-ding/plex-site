@@ -2249,11 +2249,17 @@ export function openShareDialog(itemId, title, kind = 'title') {
     button.disabled = true;
     button.textContent = 'Creating…';
     try {
-      const share = await state.server.createShare(itemId, { note: form.note.value, days: Number(form.days.value), kind });
-      const link = `${location.href.split('#')[0]}#/s/${shareCode.encode(share.link)}`;
-      const links = store.get('jfShareLinks', {});
-      links[share.id] = link;
-      store.set('jfShareLinks', links);
+      const s = state.server;
+      const share = await s.createShare(itemId, { note: form.note.value, days: Number(form.days.value), kind });
+      // The link opens DingFlix at the public address (not this home-network page).
+      const makeLink = () => `${siteBase()}#/s/${shareCode.encode(share.link)}`;
+      let link = makeLink();
+      const remember = () => {
+        const links = store.get('jfShareLinks', {});
+        links[share.id] = link;
+        store.set('jfShareLinks', links);
+      };
+      remember();
       result.innerHTML = `
         <div class="invite-done">
           <p><strong>Link ready.</strong> Send it to them:</p>
@@ -2261,6 +2267,7 @@ export function openShareDialog(itemId, title, kind = 'title') {
           <p class="muted share-hint">Revoke it any time from Manage → Shared links.</p>
         </div>`;
       $('[data-copy-share]', result).addEventListener('click', async () => {
+        if (fixAddress()) return;
         try {
           await navigator.clipboard.writeText(link);
           toast('Link copied.');
@@ -2269,8 +2276,35 @@ export function openShareDialog(itemId, title, kind = 'title') {
         }
       });
       button.hidden = true;
-      if (JellyfinServer.isPrivate(share.link.s)) {
-        result.insertAdjacentHTML('beforeend', `<p class="error">Heads up: this link uses ${esc(share.link.s)}, a home-network address, so it only works at home. Save your server's public https:// address in Manage → Address for links, then make a new link.</p>`);
+      // Only a home-network address known: ask for the public one right here.
+      const fixAddress = () => {
+        if (!JellyfinServer.isPrivate(share.link.s) && !JellyfinServer.isPrivate(link)) return false;
+        $('[data-public] input', result)?.focus();
+        return true;
+      };
+      if (fixAddress()) {
+        result.insertAdjacentHTML('beforeend', `
+          <div class="public-address" data-public>
+            <p class="error">This link uses your home-network address, so it only works at home. Enter the address people use from outside (your Tailscale address):</p>
+            <div class="link-row"><input type="url" placeholder="https://your-nas.your-tailnet.ts.net" aria-label="Public address"><button type="button" class="btn small accent">Use it</button></div>
+          </div>`);
+        const box = $('[data-public]', result);
+        const apply = () => {
+          let v = $('input', box).value.trim().replace(/\/+$/, '');
+          if (v && !/^https?:\/\//i.test(v)) v = `https://${v}`;
+          let ok = false;
+          try { ok = !!new URL(v) && !JellyfinServer.isPrivate(v); } catch {}
+          if (!ok) return void toast('That needs to be the public address, like https://your-nas.your-tailnet.ts.net');
+          s.setLinkAddress(v);
+          share.link.s = v;
+          link = makeLink();
+          remember();
+          $('input[aria-label="Share link"]', result).value = link;
+          box.remove();
+          toast('Link updated. Future links use this address too.');
+        };
+        $('button', box).addEventListener('click', apply);
+        $('input', box).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
       }
     } catch (err) {
       result.innerHTML = `<p class="error">Couldn't create the link: ${esc(err.message)}</p>`;
