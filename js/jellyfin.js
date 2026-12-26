@@ -340,7 +340,14 @@ export class JellyfinServer {
         if (!pref.subtitle || s) choice.subtitle = s ? s.Index : null;
       }
     }
-    const defaultAudio = choice.audio ?? source.DefaultAudioStreamIndex;
+    // Unless a track was picked for this title (or show), English comes first: the
+    // file's own default if that's English, else its first English track that isn't
+    // commentary. Files with no English audio keep their own default.
+    const english = st => st.Type === 'Audio' && (/^en(g|glish)?$/i.test(st.Language || '') || (!st.Language && /\benglish\b/i.test(st.Title || st.DisplayTitle || '')));
+    const fileDefault = streams.find(st => st.Index === source.DefaultAudioStreamIndex);
+    const englishAudio = fileDefault && english(fileDefault) ? fileDefault
+      : streams.find(st => english(st) && !/commentary/i.test(st.Title || '')) || streams.find(english);
+    const defaultAudio = choice.audio ?? englishAudio?.Index ?? source.DefaultAudioStreamIndex;
     // Until they pick (or turn off) subtitles on this device, do what Jellyfin's own
     // apps do: its default track (forced subtitles, such as translations of the bits
     // in another language), else a forced track in the audio's language.
