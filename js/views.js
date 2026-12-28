@@ -1,13 +1,14 @@
 import { CONFIG } from './config.js';
 import { state, setServer, setProfile, getSections, viewerToken, isAdmin } from './state.js';
 import { auth, connect, PlexServer } from './plex.js';
-import { jellyfinAuth, shareCode, JellyfinServer } from './jellyfin.js';
+import { jellyfinAuth, shareCode, shortShare, JellyfinServer } from './jellyfin.js';
 import { rowItems } from './categories.js';
 import { esc, $, $$, store, duration, debounce, sleep, trackLabel } from './util.js';
 import { heroTrailer, initPreviews, canPreview, trailersOn } from './trailers.js';
 import { autoplayOn, SUB_LANGUAGES, defaultSubLanguage, fetchSubtitle } from './player.js';
 import { onlineExtras, playYouTube, checkKey, validKey, forgetServerKey } from './online-extras.js';
 import { continueListeningRow, searchBooks, bookGrid } from './audiobooks.js';
+import { log } from './log.js';
 import { holyarrsAddress, setHolyarrsAddress, forgetHolyarrs, holyarrsLink, holyarrsSearch, holyarrsTitle, holyarrsUp, linkAttrs, syncHolyarrs, guessAddress } from './holyarrs.js';
 
 const VIDEO_TYPES = new Set(['movie', 'show', 'season', 'episode']);
@@ -2252,7 +2253,13 @@ export function openShareDialog(itemId, title, kind = 'title') {
       const s = state.server;
       const share = await s.createShare(itemId, { note: form.note.value, days: Number(form.days.value), kind });
       // The link opens DingFlix at the public address (not this home-network page).
-      const makeLink = () => `${siteBase()}#/s/${shareCode.encode(share.link)}`;
+      // Short when the link opens DingFlix at the server's own address (the server is
+      // then the page itself); otherwise everything has to go in the link.
+      const makeLink = () => {
+        const base = siteBase();
+        const sameAddress = share.short && share.link.s.replace(/\/+$/, '') === new URL(base).origin;
+        return `${base}#/s/${sameAddress ? share.short : shareCode.encode(share.link)}`;
+      };
       let link = makeLink();
       const remember = () => {
         const links = store.get('jfShareLinks', {});
@@ -2318,22 +2325,29 @@ export function openShareDialog(itemId, title, kind = 'title') {
 export async function sharedView(seq, code) {
   hideHeader();
   pageTitle('Shared with you');
-  const data = shareCode.decode(code);
+  // A short link's server is the address it was opened at.
+  const short = shortShare.parse(code);
+  const data = short ? { ...short, s: location.origin } : shareCode.decode(code);
   const fail = message => mount(seq, shell(`<h2 class="join-title">${message}</h2><p class="muted" style="text-align:center">Ask the person who sent it for a new link.</p>`));
-  if (!data?.s || !data.u || !data.i) return void fail('This link doesn\'t look right');
+  if (!data?.s || !data.u || !(short || data.i)) return void fail('This link doesn\'t look right');
   if (data.x && data.x < Date.now()) return void fail('This link has expired');
   mount(seq, shell(`<div class="sub-busy"><div class="spinner"></div> Opening…</div>`));
   try {
     const [info, session] = await Promise.all([jellyfinAuth.info(data.s), jellyfinAuth.login(data.s, data.u, data.p)]);
     if (stale(seq)) return;
+    const target = short ? await jellyfinAuth.shareTarget(data.s, session) : { kind: data.k === 'book' ? 'book' : 'title', id: data.i };
+    if (stale(seq)) return;
+    if (!target) return void fail('What was shared is no longer here');
     // Remember the visitor's own DingFlix server (if any) so they can get back to it.
     if (state.server && !state.server.guest) store.set('serverBeforeShare', store.get('server'));
-    const guestKind = data.k === 'book' ? 'book' : 'title';
-    setServer({ ...jellyfinAuth.serverConfig(data.s, info, session), guest: data.i, guestKind, admin: false, owned: false });
-    location.replace(guestHome({ guest: data.i, guestKind }));
+    setServer({ ...jellyfinAuth.serverConfig(data.s, info, session), guest: target.id, guestKind: target.kind, admin: false, owned: false });
+    location.replace(guestHome({ guest: target.id, guestKind: target.kind }));
   } catch (err) {
     if (stale(seq)) return;
-    fail(err.status === 401 ? 'This link has been turned off' : 'Couldn\'t open this link right now. Try again in a bit');
+    log('share link failed', { status: err.status, message: err.message, short: !!short });
+    fail(err.status === 401 ? 'This link has been turned off'
+      : err.status === 403 ? 'This link is blocked for now. The person who sent it can fix it by opening DingFlix'
+      : 'Couldn\'t open this link right now. Try again in a bit');
   }
 }
 

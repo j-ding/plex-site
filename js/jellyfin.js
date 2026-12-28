@@ -106,6 +106,17 @@ export const jellyfinAuth = {
   login(uri, username, password) {
     return request(uri, '/Users/AuthenticateByName', { method: 'POST', json: { Username: username, Pw: password || '' } });
   },
+  // What a share-link guest was sent: `{ kind, id }`, from the guest's own settings,
+  // else the one movie or show the guest can see.
+  async shareTarget(uri, session) {
+    const token = session.AccessToken;
+    const userId = session.User.Id;
+    const saved = (await request(uri, '/DisplayPreferences/dingflix', { token, params: { userId, client: 'dingflix' } }).catch(() => null))?.CustomPrefs?.share;
+    const m = /^(title|book):(\w+)$/.exec(saved || '');
+    if (m) return { kind: m[1], id: m[2] };
+    const r = await request(uri, '/Items', { token, params: { userId, Recursive: true, IncludeItemTypes: 'Movie,Series', Limit: 1 } }).catch(() => ({}));
+    return r.Items?.[0] ? { kind: 'title', id: r.Items[0].Id } : null;
+  },
   // Server config for setServer() from a successful login.
   serverConfig(uri, info, session) {
     const admin = !!session.User?.Policy?.IsAdministrator;
@@ -1125,10 +1136,13 @@ export class JellyfinServer {
   async createShare(itemId, { note = '', days = 0, kind = 'title' } = {}) {
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const tag = `dfshare-${id}`;
+    days = Math.max(0, Math.round(days) || 0);
     const expires = days ? Date.now() + days * 86400000 : 0;
     const cleanNote = note.replace(/[^\w .'@+-]/g, '').trim().slice(0, 30);
-    const name = `share-${id}-${expires ? expires.toString(36) : 'never'}${cleanNote ? ` ${cleanNote}` : ''}`;
-    const password = Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(36).padStart(2, '0')).join('').slice(0, 28);
+    // The account name can be rebuilt from the short link (id and days), so the note
+    // and the title go in the guest's own DingFlix settings instead.
+    const name = `share-${id}-${days ? `${days}d` : 'never'}`;
+    const password = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => SHARE_LETTERS[b & 31]).join('');
     // Says which part failed, so an error from Jellyfin can be traced.
     const step = (label, work) => work.catch(err => { throw Object.assign(new Error(`${label} (${err.message})`), { status: err.status }); });
 
@@ -1156,8 +1170,14 @@ export class JellyfinServer {
         EnableSharedDeviceControl: false,
         EnableLiveTvAccess: false,
         EnableLiveTvManagement: false,
-        MaxActiveSessions: 2,
+        // No limit: Jellyfin refuses new sign-ins past it, which broke links opened on a few devices.
+        MaxActiveSessions: 0,
       }));
+      await step('Couldn’t save the share details', (async () => {
+        const prefs = (await this.prefs(user.Id).catch(() => null)) || {};
+        prefs.CustomPrefs = { ...prefs.CustomPrefs, share: `${kind}:${itemId}`, note: cleanNote };
+        await this.api('/DisplayPreferences/dingflix', { method: 'POST', params: { userId: user.Id, client: 'dingflix' }, json: prefs, raw: true });
+      })());
     } catch (err) {
       // Leave nothing half-made behind: no guest account, no stray tags.
       if (user) await this.deleteUser(user.Id).catch(() => {});
@@ -1167,14 +1187,26 @@ export class JellyfinServer {
     }
     const link = { s: this.linkAddress(), u: name, p: password, i: itemId, x: expires };
     if (kind === 'book') link.k = 'book';
-    return { id, userId: user.Id, link };
+    return { id, userId: user.Id, link, short: `${id}-${days}-${password}` };
+  }
+
+  // Share accounts made before DingFlix lifted the device limit: lift it, so their links open again.
+  async fixShareAccounts() {
+    for (const u of await this.users()) {
+      if (!JellyfinServer.parseShareName(u.Name) || !(u.Policy?.MaxActiveSessions > 0)) continue;
+      await this.api(`/Users/${u.Id}/Policy`, { method: 'POST', json: { ...u.Policy, MaxActiveSessions: 0 }, raw: true });
+      log('share link device limit lifted', { share: u.Name.split(' ')[0] });
+    }
   }
 
   // Everything DingFlix needs about a share is in its guest account's name.
   static parseShareName(name) {
     const m = /^share-([a-z0-9]+)-([a-z0-9]+)(?: (.*))?$/.exec(name || '');
     if (!m) return null;
-    return { id: m[1], tag: `dfshare-${m[1]}`, expires: m[2] === 'never' ? 0 : parseInt(m[2], 36), note: m[3] || '', created: parseInt(m[1].slice(0, -4), 36) };
+    const created = parseInt(m[1].slice(0, -4), 36);
+    const days = /^(\d+)d$/.exec(m[2]);
+    const expires = m[2] === 'never' ? 0 : days ? created + Number(days[1]) * 86400000 : parseInt(m[2], 36);
+    return { id: m[1], tag: `dfshare-${m[1]}`, expires, note: m[3] || '', created };
   }
 
   async shares() {
@@ -1189,6 +1221,7 @@ export class JellyfinServer {
       if (pick?.Type === 'AudioBook' && pick.Album) s.item.title = pick.Album;
       s.lastUsed = s.user.LastActivityDate ? Date.parse(s.user.LastActivityDate) : 0;
       s.expired = !!s.expires && s.expires < Date.now();
+      if (!s.note) s.note = (await this.prefs(s.user.Id).catch(() => null))?.CustomPrefs?.note || '';
     }));
     return list.sort((a, b) => b.created - a.created);
   }
@@ -1335,6 +1368,22 @@ export class JellyfinServer {
     };
   }
 }
+
+// Letters for share-link passwords: 32 of them, so each byte's low 5 bits pick one evenly.
+const SHARE_LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789';
+
+// Short share links: `<share id>-<days, 0 = no expiry>-<password>`. The server is the
+// address the link opens (DingFlix and Jellyfin share it), and the title is kept with
+// the guest account.
+export const shortShare = {
+  parse(code) {
+    const m = /^([a-z0-9]{8,16})-(\d{1,4})-([a-z0-9]{12,40})$/.exec(code || '');
+    if (!m) return null;
+    const days = Number(m[2]);
+    const created = parseInt(m[1].slice(0, -4), 36);
+    return { u: `share-${m[1]}-${days ? `${days}d` : 'never'}`, p: m[3], x: days ? created + days * 86400000 : 0 };
+  },
+};
 
 // Share links carry the guest login (server, username, password, title) in the URL.
 export const shareCode = {

@@ -409,6 +409,7 @@ async function refreshOwner() {
   const me = await s.api('/Users/Me').catch(() => null);
   if (!me?.Policy || state.server !== s) return;
   const admin = !!me.Policy.IsAdministrator;
+  if (admin) s.fixShareAccounts?.().catch(err => log('share link fix failed', { message: err.message }));
   if (admin === !!s.admin) return;
   log('owner status changed', { admin });
   setServer({ ...store.get('server'), admin, owned: admin });
