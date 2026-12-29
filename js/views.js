@@ -2271,6 +2271,7 @@ export function openShareDialog(itemId, title, kind = 'title') {
         <div class="invite-done">
           <p><strong>Link ready.</strong> Send it to them:</p>
           <div class="link-row"><input readonly value="${esc(link)}" aria-label="Share link"><button type="button" class="btn small accent" data-copy-share>Copy</button></div>
+          ${share.missed ? `<p class="error">${share.missed} episode${share.missed > 1 ? 's' : ''} couldn't be added to the share, so they won't show for them. Save log (in the menu) has the details.</p>` : ''}
           <p class="muted share-hint">Revoke it any time from Manage → Shared links.</p>
         </div>`;
       $('[data-copy-share]', result).addEventListener('click', async () => {

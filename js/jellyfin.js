@@ -1114,21 +1114,42 @@ export class JellyfinServer {
     const tags = new Set(item.Tags || []);
     if (on) tags.add(tag);
     else tags.delete(tag);
+    if (tags.size === (item.Tags || []).length && [...tags].every(t => item.Tags.includes(t))) return;
     item.Tags = [...tags];
-    await this.api(`/Items/${itemId}`, { method: 'POST', json: item, raw: true });
+    const save = json => this.api(`/Items/${itemId}`, { method: 'POST', json, raw: true });
+    try {
+      await save(item);
+    } catch (err) {
+      if (err.status !== 500) throw err;
+      // Jellyfin can fail saving an item's cast (the same person listed twice, say).
+      // Sent without the cast, it leaves the cast as it is and just saves the rest.
+      log('saving a tag failed, trying without the cast', { item: item.Name, type: item.Type, error: err.message });
+      const { People, ...rest } = item;
+      await save(rest);
+    }
   }
 
-  // Tags a movie, or a show with all its seasons and episodes.
+  // Tags a movie, or a show with all its seasons and episodes. One episode that
+  // Jellyfin won't save doesn't stop the rest: returns how many couldn't be changed.
   async tagTree(itemId, tag, on) {
     const item = await this.api(`/Items/${itemId}`, { params: { userId: this.userId } });
-    const targets = [itemId];
-    if (item.Type === 'Series' || item.Type === 'Season') {
-      const kids = await this.api('/Items', { params: { userId: this.userId, ParentId: itemId, Recursive: true, IncludeItemTypes: 'Season,Episode', IsMissing: false, Fields: 'LocationType' } });
-      // Episodes Jellyfin only knows of (not out yet, or not downloaded) have no file and
-      // can't be changed; trying makes Jellyfin answer with an error.
-      targets.push(...(kids.Items || []).filter(k => k.LocationType !== 'Virtual').map(k => k.Id));
+    await this.setTag(itemId, tag, on);
+    if (item.Type !== 'Series' && item.Type !== 'Season') return 0;
+    const kids = await this.api('/Items', { params: { userId: this.userId, ParentId: itemId, Recursive: true, IncludeItemTypes: 'Season,Episode', IsMissing: false, Fields: 'LocationType' } });
+    // Episodes Jellyfin only knows of (not out yet, or not downloaded) have no file and
+    // can't be changed; trying makes Jellyfin answer with an error.
+    const targets = (kids.Items || []).filter(k => k.LocationType !== 'Virtual');
+    let failed = 0;
+    for (const k of targets) {
+      try {
+        await this.setTag(k.Id, tag, on);
+      } catch (err) {
+        failed++;
+        log('couldn’t tag an episode', { show: item.Name, item: k.Name, type: k.Type, status: err.status, error: err.message });
+      }
     }
-    for (const target of targets) await this.setTag(target, tag, on);
+    if (failed && failed === targets.length) throw new Error(`none of its ${targets.length} seasons and episodes could be changed`);
+    return failed;
   }
 
   // Shares one movie or show: tags it (a show's seasons and episodes too), then
@@ -1147,6 +1168,7 @@ export class JellyfinServer {
     const step = (label, work) => work.catch(err => { throw Object.assign(new Error(`${label} (${err.message})`), { status: err.status }); });
 
     let user = null;
+    let missed = 0;
     try {
       if (kind === 'book') {
         // An audiobook: its files, and its folder when it has one of its own.
@@ -1156,7 +1178,10 @@ export class JellyfinServer {
         if (!targets.includes(book.id)) targets.push(book.id);
         await step('Couldn’t mark the audiobook for sharing', (async () => { for (const target of targets) await this.setTag(target, tag, true); })());
       } else {
-        await step('Couldn’t mark it for sharing', this.tagTree(itemId, tag, true));
+        missed = await step('Couldn’t mark it for sharing', this.tagTree(itemId, tag, true).catch(err => {
+          log('share tagging failed', { itemId, status: err.status, error: err.message });
+          throw err;
+        }));
       }
       user = await step('Couldn’t create the guest account', this.api('/Users/New', { method: 'POST', json: { Name: name, Password: password } }));
       await step('Couldn’t limit the guest to this title', this.updatePolicy(user.Id, {
@@ -1187,7 +1212,7 @@ export class JellyfinServer {
     }
     const link = { s: this.linkAddress(), u: name, p: password, i: itemId, x: expires };
     if (kind === 'book') link.k = 'book';
-    return { id, userId: user.Id, link, short: `${id}-${days}-${password}` };
+    return { id, userId: user.Id, link, short: `${id}-${days}-${password}`, missed };
   }
 
   // Share accounts made before DingFlix lifted the device limit: lift it, so their links open again.
