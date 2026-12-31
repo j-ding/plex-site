@@ -1148,7 +1148,6 @@ export class JellyfinServer {
         log('couldn’t tag an episode', { show: item.Name, item: k.Name, type: k.Type, status: err.status, error: err.message });
       }
     }
-    if (failed && failed === targets.length) throw new Error(`none of its ${targets.length} seasons and episodes could be changed`);
     return failed;
   }
 
@@ -1203,6 +1202,18 @@ export class JellyfinServer {
         prefs.CustomPrefs = { ...prefs.CustomPrefs, share: `${kind}:${itemId}`, note: cleanNote };
         await this.api('/DisplayPreferences/dingflix', { method: 'POST', params: { userId: user.Id, client: 'dingflix' }, json: prefs, raw: true });
       })());
+      // Some seasons or episodes wouldn't take the tag. Jellyfin usually lets a guest
+      // see everything under a tagged show anyway, so ask it, signed in as the guest.
+      if (missed) {
+        const count = (token, userId) => request(this.uri, '/Items', { token, params: { userId, ParentId: itemId, Recursive: true, IncludeItemTypes: 'Episode', Limit: 1, EnableTotalRecordCount: true } }).then(r => r?.TotalRecordCount || 0);
+        const all = await count(this.token, this.userId).catch(() => null);
+        const session = await jellyfinAuth.login(this.uri, name, password).catch(() => null);
+        const seen = session ? await count(session.AccessToken, user.Id).catch(() => null) : null;
+        if (session) request(this.uri, '/Sessions/Logout', { method: 'POST', token: session.AccessToken, raw: true }).catch(() => {});
+        log('share visibility check', { untagged: missed, episodes: all, guestSees: seen });
+        if (all && seen === 0) throw new Error('Couldn’t mark it for sharing (Jellyfin wouldn’t save its episodes; Save log has the details)');
+        if (all && seen !== null) missed = Math.max(0, all - seen);
+      }
     } catch (err) {
       // Leave nothing half-made behind: no guest account, no stray tags.
       if (user) await this.deleteUser(user.Id).catch(() => {});
